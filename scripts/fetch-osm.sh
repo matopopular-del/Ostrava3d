@@ -1,30 +1,27 @@
 #!/usr/bin/env bash
-# Stáhne data Ostravy z OpenStreetMap (Overpass API) do data/osm/*.json.gz
+# Stáhne OSM extrakt ČR z Geofabriku, vyřízne Ostravu a uloží vrstvy jako GeoJSON (data/osm/*.geojson.gz)
+# Data: © přispěvatelé OpenStreetMap, licence ODbL
 set -euo pipefail
-BBOX="49.790,18.140,49.865,18.330"   # jih,západ,sever,východ
+BBOX="18.140,49.790,18.330,49.865"   # západ,jih,východ,sever
 OUT=data/osm
-mkdir -p "$OUT"
-SERVERS=("https://overpass-api.de/api/interpreter" "https://overpass.kumi.systems/api/interpreter" "https://maps.mail.ru/osm/tools/overpass/api/interpreter")
+mkdir -p "$OUT" /tmp/osm
+sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool >/dev/null
+curl -sSL --fail --retry 3 -o /tmp/osm/cz.pbf https://download.geofabrik.de/europe/czech-republic-latest.osm.pbf
+ls -la /tmp/osm/cz.pbf
+osmium extract -b "$BBOX" --strategy smart -o /tmp/osm/ova.pbf /tmp/osm/cz.pbf --overwrite
 
-q() { # název, dotaz
-  local name=$1 body="[out:json][timeout:600][maxsize:1073741824];($2);out geom qt;"
-  for s in "${SERVERS[@]}"; do
-    for try in 1 2; do
-      echo "== $name z $s (pokus $try)"
-      if curl -sS --fail --max-time 900 --data-urlencode "data=$body" "$s" -o "$OUT/$name.json"; then
-        if python3 -c "import json,sys;d=json.load(open('$OUT/$name.json'));print(len(d['elements']),'prvků');sys.exit(0 if d['elements'] else 1)"; then
-          gzip -9f "$OUT/$name.json"; return 0; fi
-      fi
-      sleep 20
-    done
-  done
-  echo "Nepodařilo se stáhnout $name"; return 1
+layer() { # název, filtry...
+  local name=$1; shift
+  osmium tags-filter /tmp/osm/ova.pbf "$@" -o /tmp/osm/$name.pbf --overwrite
+  osmium export /tmp/osm/$name.pbf -f geojsonseq -o /tmp/osm/$name.geojsonseq --overwrite \
+    --attributes=id -x print_record_separator=false
+  gzip -9c /tmp/osm/$name.geojsonseq > "$OUT/$name.geojsonseq.gz"
+  echo "$name: $(wc -l < /tmp/osm/$name.geojsonseq) prvků"
 }
-
-q buildings  "way[building]($BBOX);relation[building]($BBOX);"
-q roads      "way[highway~\"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|pedestrian|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$\"]($BBOX);"
-q rail       "way[railway~\"^(tram|rail|light_rail)$\"]($BBOX);"
-q water      "way[natural=water]($BBOX);relation[natural=water]($BBOX);way[waterway~\"^(river|canal|stream)$\"]($BBOX);way[water=river]($BBOX);relation[water=river]($BBOX);"
-q green      "way[leisure~\"^(park|garden|pitch|stadium)$\"]($BBOX);way[landuse~\"^(grass|forest|meadow|recreation_ground|cemetery|allotments|industrial|railway)$\"]($BBOX);way[natural~\"^(wood|scrub|heath)$\"]($BBOX);relation[landuse=forest]($BBOX);relation[leisure=park]($BBOX);"
-q pois       "node[man_made~\"^(chimney|tower|mineshaft)$\"]($BBOX);way[man_made~\"^(chimney|tower|mineshaft|gasometer|works)$\"]($BBOX);node[\"railway\"=\"tram_stop\"]($BBOX);node[place]($BBOX);node[tourism]($BBOX);"
+layer buildings  wr/building wr/building:part
+layer roads      w/highway=motorway,trunk,primary,secondary,tertiary,unclassified,residential,living_street,service,pedestrian,motorway_link,trunk_link,primary_link,secondary_link,tertiary_link,footway,cycleway
+layer rail       w/railway=tram,rail,light_rail
+layer water      wr/natural=water wr/water w/waterway=river,canal,stream wr/waterway=riverbank
+layer green      wr/leisure=park,garden,pitch,stadium,playground wr/landuse=grass,forest,meadow,recreation_ground,cemetery,allotments,industrial,railway,village_green,orchard,brownfield wr/natural=wood,scrub,heath,grassland
+layer pois       n/man_made n/railway=tram_stop n/place n/tourism n/amenity=place_of_worship,townhall,theatre n/historic n/natural=tree wr/man_made=chimney,tower,mineshaft,gasometer,storage_tank,silo
 ls -la "$OUT"
