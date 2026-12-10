@@ -7,6 +7,11 @@ on:
       - data/osm/**
       - scripts/fetch-osm.sh
       - .github/workflows/fetch-osm.yml
+      - data/**
+      - scripts/probe_cuzk.py
+      - scripts/fetch_cuzk.py
+      - .github/workflows/probe-cuzk.yml
+      - .github/workflows/fetch-cuzk.yml
       - '*.md'
 permissions:
   contents: write
