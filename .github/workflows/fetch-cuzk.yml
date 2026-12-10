@@ -1,0 +1,22 @@
+name: Stáhnout data ČÚZK (ortofoto, výšky)
+on:
+  workflow_dispatch:
+  push:
+    paths: [scripts/fetch_cuzk.py, .github/workflows/fetch-cuzk.yml]
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install requests numpy pillow tifffile
+      - name: Stáhnout a zpracovat
+        run: python scripts/fetch_cuzk.py
+      - name: Uložit do repozitáře
+        run: |
+          du -sh data/cuzk; ls -la data/cuzk
+          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/cuzk; git commit -m "Data ČÚZK pro Ostravu (ortofoto, DMR 5G, DMP 1G) – © ČÚZK, CC BY 4.0" || true
+          git pull --rebase -q; git push
