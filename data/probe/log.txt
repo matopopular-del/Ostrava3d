@@ -1,0 +1,8 @@
+dmr5g https://ags.cuzk.gov.cz/arcgis2/rest/services/dmr5g/ImageServer 200 {'name': 'dmr5g', 'pixelType': 'F32', 'pixelSizeX': 2, 'maxImageWidth': 15000, 'maxImageHeight': 4100, 'spatialReference': {'latestVcsWkid': 8357, 'latestWkid': 5514, 'wkid': 102067, 'vcsWkid': 8357}, 'error': None}
+  export 200 image/tiff 1573862
+  shape (500, 650) min 204.2738800048828 max 215.7413787841797 mean 212.7909393310547
+dmp1g https://ags.cuzk.gov.cz/arcgis2/rest/services/dmp1g/ImageServer 200 {'name': 'dmp1g', 'pixelType': 'F32', 'pixelSizeX': 2, 'maxImageWidth': 15000, 'maxImageHeight': 4100, 'spatialReference': {'latestVcsWkid': 8357, 'latestWkid': 5514, 'wkid': 102067, 'vcsWkid': 8357}, 'error': None}
+  export 200 image/tiff 1573862
+  shape (500, 650) min 204.19349670410156 max 266.49981689453125 mean 219.10562133789062
+orto https://ags.cuzk.gov.cz/arcgis1/rest/services/ORTOFOTO/MapServer 200 {'mapName': 'Layers', 'maxImageWidth': 4096, 'maxImageHeight': 4096, 'spatialReference': {'falseM': -100000, 'xyTolerance': 0.001, 'mUnits': 10000, 'zUnits': 10000, 'latestWkid': 5514, 'zTolerance': 0.001, 'wkid': 102067, 'xyUnits': 133638764.24698351, 'mTolerance': 0.001, 'falseX': -33699800, 'falseY': -33699800, 'falseZ': -100000}, 'error': None}
+  export 200 image/jpeg 504038
