@@ -1,0 +1,24 @@
+name: Stáhnout mapu Ostravy (OSM)
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - scripts/fetch-osm.sh
+      - .github/workflows/fetch-osm.yml
+permissions:
+  contents: write
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stáhnout data z OpenStreetMap
+        run: ./scripts/fetch-osm.sh
+      - name: Uložit do repozitáře
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/osm
+          git commit -m "Data Ostravy z OpenStreetMap (© přispěvatelé OSM, ODbL)" || echo "Beze změn"
+          git push
