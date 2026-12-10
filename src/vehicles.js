@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { M, terrainH, waterAt, edgePoints, findPath, nearestNode } from './map.js';
+import { M, terrainH, groundH, spawnH, waterAt, edgePoints, findPath, nearestNode } from './map.js';
 import { makeCar, makeTramSection, makePantograph, makePerson, animatePerson, CAR_KINDS, CAR_COLORS } from './models.js';
 
 const wrap = (a) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
@@ -35,7 +35,7 @@ export class Vehicle {
     this.health = 100; this.ai = null; this.npc = true; this.dead = false; this.sink = 0; this.stuck = 0; this.color = color;
     this.r = Math.max(this.K.W, this.K.L) * 0.5;
   }
-  place(x, z, h) { this.x = x; this.z = z; this.h = h; this.vx = this.vz = this.vF = 0; this.y = terrainH(x, z); this.sync(0); }
+  place(x, z, h) { this.x = x; this.z = z; this.h = h; this.vx = this.vz = this.vF = 0; this.y = spawnH(x, z); this.vy = 0; this.sync(0); }
   get speed() { return Math.hypot(this.vx, this.vz); }
   physics(dt, inp) {
     const K = this.K;
@@ -50,8 +50,8 @@ export class Vehicle {
     if (inp.handbrake) vF -= Math.sign(vF) * Math.min(Math.abs(vF), 6 * dt);
     vF -= vF * Math.abs(vF) * 0.0006 * dt * 60 * dt;
     // svah
-    const hf = terrainH(this.x + fx * 2, this.z + fz * 2), hb = terrainH(this.x - fx * 2, this.z - fz * 2);
-    vF -= 9.8 * ((hf - hb) / 4) * dt;
+    const hf = groundH(this.x + fx * 2, this.z + fz * 2, this.y), hb = groundH(this.x - fx * 2, this.z - fz * 2, this.y);
+    vF -= 9.8 * Math.max(-0.5, Math.min(0.5, (hf - hb) / 4)) * dt;
     this.steer += (clamp(inp.steer || 0, -1, 1) - this.steer) * Math.min(1, dt * 8);
     const ang = this.steer * 0.6 / (1 + Math.abs(vF) * 0.045);
     let yaw = vF * Math.tan(ang) / K.wb; if (inp.handbrake) yaw *= 1.45;
@@ -65,13 +65,13 @@ export class Vehicle {
       this.collideWorld();
     }
     // voda
-    if (waterAt(this.x, this.z) && terrainH(this.x, this.z) < 0.5) { this.sink += dt; this.vx *= 0.9; this.vz *= 0.9; } else this.sink = Math.max(0, this.sink - dt);
+    if (waterAt(this.x, this.z) && this.y < terrainH(this.x, this.z) + (M.T ? 1 : 0.5)) { this.sink += dt; this.vx *= 0.9; this.vz *= 0.9; } else this.sink = Math.max(0, this.sink - dt);
   }
   collideWorld() {
     const K = this.K, fx = Math.sin(this.h), fz = Math.cos(this.h), r = K.W / 2 + 0.12, off = K.L / 2 - r;
     for (const s of [1, -1, 0]) {
       const p = { x: this.x + fx * off * s, z: this.z + fz * off * s }; const ox = p.x, oz = p.z;
-      const hit = this.game.world.collide(p, s === 0 ? K.W / 2 + 0.1 : r);
+      const hit = this.game.world.collide(p, s === 0 ? K.W / 2 + 0.1 : r, this.y);
       if (hit) {
         this.x += p.x - ox; this.z += p.z - oz;
         const vn = this.vx * hit.nx + this.vz * hit.nz;
@@ -84,10 +84,12 @@ export class Vehicle {
     if (this.health <= 0 && !this.dead) { this.health = 0; this.dead = true; if (this.game.player.vehicle === this) this.game.hud.toast('Auto je na šrot! Vystup a najdi jiné.'); }
   }
   sync(dt) {
-    const m = this.mesh; this.y = terrainH(this.x, this.z) - Math.min(1.6, this.sink * 0.8);
-    m.position.set(this.x, this.y, this.z); m.rotation.y = this.h;
+    const m = this.mesh; const gy = groundH(this.x, this.z, this.y);
+    if (this.y - gy > 0.7 && dt > 0) { this.vy = (this.vy || 0) - 14 * dt; this.y = Math.max(gy, this.y + this.vy * dt); } else { this.y = gy; this.vy = 0; }
+    const yy = this.y - Math.min(1.6, this.sink * 0.8);
+    m.position.set(this.x, yy, this.z); m.rotation.y = this.h;
     const fx = Math.sin(this.h), fz = Math.cos(this.h);
-    const hf = terrainH(this.x + fx * 1.8, this.z + fz * 1.8), hb = terrainH(this.x - fx * 1.8, this.z - fz * 1.8);
+    const hf = groundH(this.x + fx * 1.8, this.z + fz * 1.8, this.y), hb = groundH(this.x - fx * 1.8, this.z - fz * 1.8, this.y);
     m.rotation.x = -Math.atan2(hf - hb, 3.6);
     m.rotation.z = clamp(-this.steer * this.vF * 0.0025, -0.06, 0.06);
     for (let i = 0; i < 4; i++) { const w = m.userData.wheels[i]; w.w.rotation.x += this.vF * dt / 0.34; if (i < 2) w.piv.rotation.y = this.steer * 0.5; }
@@ -199,9 +201,9 @@ export class Traffic {
     const t = new Tram(this.game, opts[0], n); this.trams.push(t);
   }
   spawnPed(px, pz) {
-    const W = this.game.world, S = M.a.segs; const segs = W.segmentsNear(px, pz, 1).filter(i => S[i * 8 + 5] >= 4 && !(S[i * 8 + 6] & 1));
+    const W = this.game.world, S = M.a.segs; const segs = W.segmentsNear(px, pz, 1).filter(i => S[i * 10 + 5] >= 4 && !(S[i * 10 + 6] & 1));
     for (let tries = 0; tries < 8 && segs.length; tries++) {
-      const i = pick(segs), o = i * 8, t = Math.random(); const x1 = S[o], z1 = S[o + 1], x2 = S[o + 2], z2 = S[o + 3], w = S[o + 4], cls = S[o + 5];
+      const i = pick(segs), o = i * 10, t = Math.random(); const x1 = S[o], z1 = S[o + 1], x2 = S[o + 2], z2 = S[o + 3], w = S[o + 4], cls = S[o + 5];
       const dx = x2 - x1, dz = z2 - z1, L = Math.hypot(dx, dz) || 1, side = Math.random() < 0.5 ? 1 : -1, off = cls >= 7 ? 0 : (w / 2 + 1.3) * side;
       const x = x1 + dx * t - dz / L * off, z = z1 + dz * t + dx / L * off; const d = Math.hypot(x - px, z - pz);
       if (d < 25 || d > 150 || waterAt(x, z)) continue;
@@ -296,7 +298,8 @@ export class Tram {
     for (let k = 0; k < 3; k++) {
       const f = this.at(this.s - k * SL), r = this.at(this.s - (k + 1) * SL);
       const cx = (f[0] + r[0]) / 2, cz = (f[1] + r[1]) / 2, sec = this.secs[k];
-      sec.position.set(cx, terrainH(cx, cz) + 0.05, cz); sec.rotation.y = Math.atan2(f[0] - r[0], f[1] - r[1]);
+      const prev = this.secY ? this.secY[k] : terrainH(cx, cz); const yy = groundH(cx, cz, prev); (this.secY || (this.secY = [0, 0, 0]))[k] = yy;
+      sec.position.set(cx, yy + (M.T ? 0.15 : 0.05), cz); sec.rotation.y = Math.atan2(f[0] - r[0], f[1] - r[1]);
       this.secPos[k] = [cx, cz];
     }
   }
@@ -342,7 +345,7 @@ export class Ped {
   update(dt) {
     const g = this.game, P = g.player;
     if (this.state === 'down') {
-      this.t -= dt; this.mesh.rotation.x = -Math.PI / 2; this.mesh.position.y = terrainH(this.x, this.z) + 0.2;
+      this.t -= dt; this.mesh.rotation.x = -Math.PI / 2; this.mesh.position.y = groundH(this.x, this.z, this.y ?? 0) + 0.2;
       if (this.t <= 0) { this.state = 'flee'; this.t = 8; this.mesh.rotation.x = 0; }
       return;
     }
@@ -355,8 +358,9 @@ export class Ped {
     }
     const nx = this.x + Math.sin(this.h) * sp * dt, nz = this.z + Math.cos(this.h) * sp * dt;
     if (waterAt(nx, nz)) { this.h += Math.PI * 0.7; } else { this.x = nx; this.z = nz; }
-    const p = { x: this.x, z: this.z }; if (g.world.collide(p, 0.4)) { this.h += rnd(1.2, 2.6); } this.x = p.x; this.z = p.z;
-    this.mesh.position.set(this.x, terrainH(this.x, this.z), this.z); this.mesh.rotation.y = this.h;
+    this.y = groundH(this.x, this.z, this.y ?? terrainH(this.x, this.z));
+    const p = { x: this.x, z: this.z }; if (g.world.collide(p, 0.4, this.y)) { this.h += rnd(1.2, 2.6); } this.x = p.x; this.z = p.z;
+    this.mesh.position.set(this.x, this.y, this.z); this.mesh.rotation.y = this.h;
     animatePerson(this.mesh, sp, dt);
   }
   knock(v) {

@@ -10,6 +10,7 @@
     "three": "0.170.0"
   },
   "devDependencies": {
-    "esbuild": "0.24.0"
+    "esbuild": "0.24.0",
+    "sharp": "^0.33.5"
   }
 }

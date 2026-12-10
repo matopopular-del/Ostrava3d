@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { M, terrainH, chunkRow } from './map.js';
+const texLoader = new THREE.TextureLoader();
 import { facadeTextures, FACADE_SCALE, roadTexture, groundTexture, neonTextures, softDot, textTexture } from './textures.js';
 
 const CELL = 25;
@@ -49,13 +50,15 @@ export class World {
     // zem
     const gt = groundTexture(); gt.repeat.set(500, 500);
     this.ground = new THREE.Mesh(new THREE.PlaneGeometry(4000, 4000), new THREE.MeshLambertMaterial({ map: gt, color: 0xffffff }));
-    this.ground.rotation.x = -Math.PI / 2; this.ground.position.y = -0.02; scene.add(this.ground);
+    this.ground.rotation.x = -Math.PI / 2; this.ground.position.y = M.T ? -4 : -0.02; scene.add(this.ground);
+    this.terrainMats = new Set(); this.gGroundTex = gt;
     this.buildHalda();
   }
   bucket(map, x, z, v) { const k = Math.floor(x / this.CH) + ',' + Math.floor(z / this.CH); if (!map.has(k)) map.set(k, []); map.get(k).push(v); }
 
   buildHalda() {
     const h = M.halda; const S = 1000, N = 80;
+    if (M.T) { this.smoke = []; const st = softDot(); for (let i = 0; i < 6; i++) { const sx = h.x - 90 + i * 40, sz = h.z - 30 + (i % 2) * 50; for (let k = 0; k < 6; k++) { const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: st, color: 0xd8d2c8, transparent: true, opacity: 0.25, depthWrite: false })); sp.userData = { x: sx, z: sz, t: k / 6 }; this.scene.add(sp); this.smoke.push(sp); } } return; }
     const g = new THREE.PlaneGeometry(S, S, N, N); g.rotateX(-Math.PI / 2);
     const pos = g.attributes.position, col = []; const c = new THREE.Color();
     for (let i = 0; i < pos.count; i++) {
@@ -93,7 +96,7 @@ export class World {
     const t0 = performance.now();
     for (const [, cx, cz] of want) { this.buildChunk(cx, cz); if (performance.now() - t0 > this.opts.buildBudget) break; }
     for (const [k, c] of this.chunks) if (Math.hypot(c.cx - px, c.cz - pz) > R + 260) this.unload(k);
-    this.ground.position.set(Math.round(px / 100) * 100, -0.02, Math.round(pz / 100) * 100);
+    this.ground.position.set(Math.round(px / 100) * 100, this.ground.position.y, Math.round(pz / 100) * 100);
     for (const sp of this.smoke) {
       const u = sp.userData; u.t = (u.t + dt * 0.06) % 1;
       const y = terrainH(u.x, u.z) + u.t * 40; sp.position.set(u.x + u.t * 18, y, u.z + Math.sin(u.t * 6) * 4);
@@ -103,7 +106,7 @@ export class World {
   loadAround(px, pz) { const b = this.opts.buildBudget; this.opts.buildBudget = 1e9; this.update(px, pz, 0); this.opts.buildBudget = b; }
   unload(k) {
     const c = this.chunks.get(k);
-    c.group.traverse(o => { if (o.geometry && !o.userData.shared) o.geometry.dispose(); });
+    c.group.traverse(o => { if (o.geometry && !o.userData.shared) o.geometry.dispose(); if (o.userData.ownMat) { if (o.material.map && o.material.map !== this.gGroundTex) o.material.map.dispose(); o.material.dispose(); this.terrainMats.delete(o.material); } });
     this.scene.remove(c.group);
     for (const ck of c.cellKeys) { const L = this.cells.get(ck); if (L) { const f = L.filter(e => e.k !== k); if (f.length) this.cells.set(ck, f); else this.cells.delete(ck); } }
     this.chunks.delete(k);
@@ -115,22 +118,38 @@ export class World {
     const chunk = { group, cx: (cx + 0.5) * CH, cz: (cz + 0.5) * CH, cellKeys: new Set() };
     this.chunks.set(k, chunk);
     const row = chunkRow(cx, cz);
+    if (M.T) this.buildTerrain(cx, cz, group);
     if (row) {
       this.buildBuildings(row, group, chunk, k);
       this.buildGround(row, group);
-      this.buildRoads(row, group);
+      this.buildRoads(row, group, chunk, k);
       this.buildRails(row, group);
       this.buildTrees(row, group);
     }
     this.buildPois(this.poiByChunk.get(k) || [], group);
     this.scene.add(group);
   }
-  addCellEdge(chunk, k, x1, z1, x2, z2) {
+  buildTerrain(cx, cz, group) {
+    const CH = this.CH, N = 20, x0 = cx * CH, z0 = cz * CH, key = cx + ',' + cz;
+    const pos = new Float32Array((N + 1) * (N + 1) * 3), uv = new Float32Array((N + 1) * (N + 1) * 2), idx = [];
+    for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
+      const x = x0 + i / N * CH, z = z0 + j / N * CH, k = j * (N + 1) + i;
+      pos[k * 3] = x; pos[k * 3 + 1] = terrainH(x, z); pos[k * 3 + 2] = z; uv[k * 2] = i / N; uv[k * 2 + 1] = 1 - j / N;
+      if (i < N && j < N) { const a = k, b = k + 1, c = k + N + 1, d = k + N + 2; idx.push(a, c, b, b, c, d); }
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setIndex(idx); g.computeVertexNormals();
+    const mat = new THREE.MeshLambertMaterial({ color: 0x9a978e, emissive: 0xffffff, emissiveIntensity: 0 });
+    if (M.ortoSet.has(key)) texLoader.load(`orto/${cx}_${cz}.webp`, (t) => { t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; mat.map = t; mat.emissiveMap = t; mat.color.set(0xffffff); mat.needsUpdate = true; });
+    else { mat.map = this.gGroundTex; }
+    mat.emissiveIntensity = this.groundGlow || 0; this.terrainMats.add(mat);
+    const m = new THREE.Mesh(g, mat); m.userData.ownMat = true; group.add(m);
+  }
+  addCellEdge(chunk, k, x1, z1, x2, z2, ylo = -1e9, yhi = 1e9) {
     const i0 = Math.floor(Math.min(x1, x2) / CELL), i1 = Math.floor(Math.max(x1, x2) / CELL), j0 = Math.floor(Math.min(z1, z2) / CELL), j1 = Math.floor(Math.max(z1, z2) / CELL);
     for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
       const ck = i + ',' + j; let L = this.cells.get(ck); if (!L) this.cells.set(ck, L = []);
       let e = L.find(q => q.k === k); if (!e) L.push(e = { k, e: [] });
-      e.e.push(x1, z1, x2, z2); chunk.cellKeys.add(ck);
+      e.e.push(x1, z1, x2, z2, ylo, yhi); chunk.cellKeys.add(ck);
     }
   }
 
@@ -145,8 +164,7 @@ export class World {
       col.setHex(I[o + 7]); rcol.setHex(I[o + 8]); const ang = I[o + 9], ri0 = I[o + 10], rin = I[o + 11];
       const os = RG[rs * 2], on = RG[rs * 2 + 1];
       let cxx = 0, czz = 0; for (let i = 0; i < on; i++) { cxx += P[(os + i) * 2]; czz += P[(os + i) * 2 + 1]; } cxx /= on; czz /= on;
-      let base = 0;
-      if (terrainH(cxx, czz) > 0.2) { base = 1e9; for (let i = 0; i < on; i++) base = Math.min(base, terrainH(P[(os + i) * 2], P[(os + i) * 2 + 1])); base -= 0.4; }
+      let base = 1e9; for (let i = 0; i < on; i++) base = Math.min(base, terrainH(P[(os + i) * 2], P[(os + i) * 2 + 1])); base -= M.T ? 0.3 : 0; if (!M.T && base < 0.2) base = 0;
       const wallTop = base + h - (shape > 0 ? roofH : 0), wallBot = base + minH;
       const [sw, sh] = FACADE_SCALE[style]; const tu = 1 / (sw * 4), tv = 1 / (sh * 4);
       const w = W[style];
@@ -163,7 +181,7 @@ export class World {
           const j = (i + 1) % n;
           let ax = P[(s + i) * 2], az = P[(s + i) * 2 + 1], bx = P[(s + j) * 2], bz = P[(s + j) * 2 + 1];
           const L = Math.hypot(bx - ax, bz - az); const u0 = dist * tu, u1 = (dist + L) * tu; dist += L;
-          if (ground) this.addCellEdge(chunk, key, ax, az, bx, bz);
+          if (ground) this.addCellEdge(chunk, key, ax, az, bx, bz, wallBot - 0.5, base + h);
           let ua = u0, ub = u1;
           if (swap) { [ax, bx] = [bx, ax]; [az, bz] = [bz, az]; [ua, ub] = [u1, u0]; }
           const nx = -(bz - az) / (L || 1), nz = (bx - ax) / (L || 1);
@@ -190,6 +208,31 @@ export class World {
       } else if (shape === 3) {
         const ay = wallTop + roofH;
         for (let i = 0; i < on; i++) { const j = (i + 1) % on; tri(px(i), wallTop, pz(i), px(j), wallTop, pz(j), cxx, ay, czz, rcol); }
+      } else if (shape === 5) { // valba po obvodu: hřeben = obrys posunutý dovnitř
+        const yt = wallTop + roofH;
+        let per = 0, area = 0; for (let i = 0; i < on; i++) { const j = (i + 1) % on; per += Math.hypot(px(j) - px(i), pz(j) - pz(i)); area += px(i) * pz(j) - px(j) * pz(i); }
+        let hper = 0; for (let r = 1; r < rc; r++) { const s = RG[(rs + r) * 2], n = RG[(rs + r) * 2 + 1]; for (let i = 0; i < n; i++) { const j = (i + 1) % n; hper += Math.hypot(P[(s + j) * 2] - P[(s + i) * 2], P[(s + j) * 2 + 1] - P[(s + i) * 2 + 1]); } }
+        const d = Math.max(1, Math.min(12, Math.abs(area) / 2 / ((per + hper) / 2 || 1) * 1.0));
+        const insets = [];
+        for (let r = 0; r < rc; r++) {
+          const s = RG[(rs + r) * 2], n = RG[(rs + r) * 2 + 1]; const X = (i) => P[(s + ((i % n) + n) % n) * 2], Z = (i) => P[(s + ((i % n) + n) % n) * 2 + 1];
+          let A = 0; for (let i = 0; i < n; i++) A += X(i) * Z(i + 1) - X(i + 1) * Z(i);
+          const sign = (r === 0 ? 1 : -1) * (A > 0 ? 1 : -1); // posun směrem do hmoty budovy
+          const ins = [];
+          for (let i = 0; i < n; i++) {
+            let e1x = X(i) - X(i - 1), e1z = Z(i) - Z(i - 1), e2x = X(i + 1) - X(i), e2z = Z(i + 1) - Z(i); const l1 = Math.hypot(e1x, e1z) || 1, l2 = Math.hypot(e2x, e2z) || 1; e1x /= l1; e1z /= l1; e2x /= l2; e2z /= l2;
+            let nx = -(e1z + e2z), nz = e1x + e2x; const nl = Math.hypot(nx, nz) || 1; nx /= nl; nz /= nl;
+            const cosA = nx * -e2z + nz * e2x; const m = Math.min(2.2, 1 / Math.max(0.3, Math.abs(cosA)));
+            ins.push([X(i) + nx * d * m * sign, Z(i) + nz * d * m * sign]);
+          }
+          for (let i = 0; i < n; i++) { const j = (i + 1) % n; tri(X(i), wallTop, Z(i), X(j), wallTop, Z(j), ins[j][0], yt, ins[j][1], rcol); tri(X(i), wallTop, Z(i), ins[j][0], yt, ins[j][1], ins[i][0], yt, ins[i][1], rcol); }
+          insets.push(ins);
+        }
+        try { // vrchní plocha mezi hřebeny
+          const o = insets[0].map(q => new THREE.Vector2(q[0], q[1])), hs = insets.slice(1).map(r => r.map(q => new THREE.Vector2(q[0], q[1])));
+          const all = [...insets[0], ...insets.slice(1).flat()];
+          for (const [a, b2, c2] of THREE.ShapeUtils.triangulateShape(o, hs)) tri(all[a][0], yt, all[a][1], all[b2][0], yt, all[b2][1], all[c2][0], yt, all[c2][1], rcol);
+        } catch (e) { /* nevadí */ }
       } else if (shape === 4) {
         const K = 5; let prev = null;
         for (let kk = 0; kk <= K; kk++) {
@@ -235,11 +278,12 @@ export class World {
     const G = M.a.gtri; const p = [], c = [], wp = [];
     for (let i = row.g0; i < row.g0 + row.gn; i += 3) {
       const kind = G[i * 3 + 2];
+      if (M.hasOrto && kind !== 7) continue; // zem je z ortofota, kreslí se jen voda
       const ys = [0, 1, 2].map(q => terrainH(G[(i + q) * 3], G[(i + q) * 3 + 1]));
-      if (ys[0] + ys[1] + ys[2] > 0.5 && kind !== 6) continue; // na haldě je vlastní terén
+      if (!M.T && ys[0] + ys[1] + ys[2] > 0.5 && kind !== 6) continue; // na haldě je vlastní terén
       for (let q = 0; q < 3; q++) {
         const x = G[(i + q) * 3], z = G[(i + q) * 3 + 1];
-        if (kind === 7) wp.push(x, GY[7], z);
+        if (kind === 7) wp.push(x, M.T ? ys[q] + 0.35 : GY[7], z);
         else { p.push(x, GY[kind] + ys[q], z); tmpC.setHex(GCOL[kind]); c.push(tmpC.r, tmpC.g, tmpC.b); }
       }
     }
@@ -259,15 +303,16 @@ export class World {
     }
   }
 
-  buildRoads(row, group) {
+  buildRoads(row, group, chunk, key) {
     const S = M.a.segs; const p = [], u = [], c = [], n = [];
     const lamps = []; const bridge = []; const neon = []; const bulbs = [];
     const pushV = (x, y, z, uu, vv, col) => { p.push(x, y, z); u.push(uu, vv); c.push(col.r, col.g, col.b); n.push(0, 1, 0); };
     for (let i = row.s0; i < row.s0 + row.sn; i++) {
-      const o = i * 8, x1 = S[o], z1 = S[o + 1], x2 = S[o + 2], z2 = S[o + 3], w = S[o + 4], cls = S[o + 5], fl = S[o + 6], ni = S[o + 7];
+      const o = i * 10, x1 = S[o], z1 = S[o + 1], x2 = S[o + 2], z2 = S[o + 3], w = S[o + 4], cls = S[o + 5], fl = S[o + 6], ni = S[o + 7];
+      if (M.hasOrto && cls >= 6 && !(fl & 1)) continue; // drobné cesty jsou vidět na ortofotu
       const dx = x2 - x1, dz = z2 - z1, L = Math.hypot(dx, dz) || 1, ex = -dz / L * w / 2, ez = dx / L * w / 2;
-      const y0 = (cls >= 8 ? 0.1 : cls === 7 ? 0.105 : cls === 6 ? 0.11 : 0.12 + (7 - cls) * 0.006);
-      const t1 = terrainH(x1, z1), t2 = terrainH(x2, z2);
+      const y0 = M.T ? (cls >= 6 ? 0.2 : 0.24 + (7 - cls) * 0.008) : (cls >= 8 ? 0.1 : cls === 7 ? 0.105 : cls === 6 ? 0.11 : 0.12 + (7 - cls) * 0.006);
+      const t1 = M.T ? S[o + 8] : terrainH(x1, z1), t2 = M.T ? S[o + 9] : terrainH(x2, z2);
       tmpC.setHex(RCOL[cls]);
       const lined = cls <= 3 && !(fl & 2);
       const ua = lined ? 0.5 : 0.25, ub = lined ? 1 : 0.25, v = L / 8;
@@ -292,13 +337,13 @@ export class World {
           lamps.push(lx, lz, Math.atan2(side * dx, side * dz));
         }
       }
-      if ((fl & 1) && cls <= 7) bridge.push([x1, z1, x2, z2, w]);
+      if ((fl & 1) && cls <= 8) bridge.push([x1, z1, x2, z2, w, t1, t2]);
       if (this.stodolniNi && ni === this.stodolniNi) {
         const step = 7; for (let q = 0; q * step < L; q++) {
           const t = q * step / L, side = q % 2 ? 1 : -1;
           const bx = x1 + dx * t + (-dz / L) * (w / 2 + 1.6) * side, bz = z1 + dz * t + (dx / L) * (w / 2 + 1.6) * side;
           neon.push([bx, bz, Math.atan2(dx, dz), (((q * 7 + Math.floor(x1)) % this.neonMats.length) + this.neonMats.length) % this.neonMats.length]);
-          if (q % 2 === 0) { const ax = x1 + dx * t + (-dz / L) * (w / 2 + 2), az = z1 + dz * t + (dx / L) * (w / 2 + 2), cx2 = x1 + dx * t - (-dz / L) * (w / 2 + 2), cz2 = z1 + dz * t - (dx / L) * (w / 2 + 2); for (let s = 0; s <= 6; s++) { const f = s / 6; bulbs.push(ax + (cx2 - ax) * f, 6.2 - Math.sin(f * Math.PI) * 0.7, az + (cz2 - az) * f); } }
+          if (q % 2 === 0) { const ax = x1 + dx * t + (-dz / L) * (w / 2 + 2), az = z1 + dz * t + (dx / L) * (w / 2 + 2), cx2 = x1 + dx * t - (-dz / L) * (w / 2 + 2), cz2 = z1 + dz * t - (dx / L) * (w / 2 + 2); for (let s = 0; s <= 6; s++) { const f = s / 6; bulbs.push(ax + (cx2 - ax) * f, t1 + 6.2 - Math.sin(f * Math.PI) * 0.7, az + (cz2 - az) * f); } }
         }
       }
     }
@@ -317,13 +362,15 @@ export class World {
     }
     if (bridge.length) { // zábradlí mostů
       const bp = [], bn = [];
-      for (const [x1, z1, x2, z2, w] of bridge) {
+      for (const [x1, z1, x2, z2, w, h1, h2] of bridge) {
         const dx = x2 - x1, dz = z2 - z1, L = Math.hypot(dx, dz) || 1, nx = -dz / L, nz = dx / L;
         for (const s of [-1, 1]) {
-          const ox = nx * (w / 2 + 0.2) * s, oz = nz * (w / 2 + 0.2) * s, y0 = 0.1, y1 = 1.15;
+          const ox = nx * (w / 2 + 0.2) * s, oz = nz * (w / 2 + 0.2) * s;
+          const ya0 = M.T ? h1 - 1.1 : 0.1, yb0 = M.T ? h2 - 1.1 : 0.1, ya1 = M.T ? h1 + 1.2 : 1.15, yb1 = M.T ? h2 + 1.2 : 1.15;
           const A = [x1 + ox, z1 + oz], B = [x2 + ox, z2 + oz];
-          bp.push(A[0], y0, A[1], B[0], y0, B[1], B[0], y1, B[1], A[0], y0, A[1], B[0], y1, B[1], A[0], y1, A[1]);
-          bp.push(B[0], y0, B[1], A[0], y0, A[1], A[0], y1, A[1], B[0], y0, B[1], A[0], y1, A[1], B[0], y1, B[1]);
+          if (M.T && chunk) this.addCellEdge(chunk, key, A[0], A[1], B[0], B[1], Math.min(h1, h2) - 0.4, Math.max(h1, h2) + 1.2);
+          bp.push(A[0], ya0, A[1], B[0], yb0, B[1], B[0], yb1, B[1], A[0], ya0, A[1], B[0], yb1, B[1], A[0], ya1, A[1]);
+          bp.push(B[0], yb0, B[1], A[0], ya0, A[1], A[0], ya1, A[1], B[0], yb0, B[1], A[0], ya1, A[1], B[0], yb1, B[1]);
           for (let q = 0; q < 6; q++) bn.push(nx * s, 0, nz * s); for (let q = 0; q < 6; q++) bn.push(-nx * s, 0, -nz * s);
         }
       }
@@ -332,27 +379,30 @@ export class World {
     }
     for (const [x, z, a, mi] of neon) {
       const m = new THREE.Mesh(this.neonGeo || (this.neonGeo = new THREE.PlaneGeometry(2.6, 0.66)), this.neonMats[mi]);
-      m.userData.shared = true; m.position.set(x, 3.6 + (mi % 3) * 0.8, z); m.rotation.y = a; group.add(m);
+      m.userData.shared = true; m.position.set(x, terrainH(x, z) + 3.6 + (mi % 3) * 0.8, z); m.rotation.y = a; group.add(m);
     }
     if (bulbs.length) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(bulbs, 3)); group.add(new THREE.Points(g, this.bulbMat)); }
   }
 
   buildRails(row, group) {
     const R = M.a.rails; const p = [], c = [], n = []; const wires = []; const poles = [];
+    let Y1 = 0, Y2 = 0;
     const quad = (x1, z1, x2, z2, off, w, y, col) => {
       const dx = x2 - x1, dz = z2 - z1, L = Math.hypot(dx, dz) || 1, nx = -dz / L, nz = dx / L;
       const a = [x1 + nx * (off - w / 2), z1 + nz * (off - w / 2)], b = [x1 + nx * (off + w / 2), z1 + nz * (off + w / 2)], cc = [x2 + nx * (off + w / 2), z2 + nz * (off + w / 2)], d = [x2 + nx * (off - w / 2), z2 + nz * (off - w / 2)];
-      const t1 = terrainH(x1, z1), t2 = terrainH(x2, z2);
+      const t1 = M.T ? Y1 : terrainH(x1, z1), t2 = M.T ? Y2 : terrainH(x2, z2);
       p.push(a[0], y + t1, a[1], b[0], y + t1, b[1], cc[0], y + t2, cc[1], a[0], y + t1, a[1], cc[0], y + t2, cc[1], d[0], y + t2, d[1]);
       tmpC.setHex(col); for (let q = 0; q < 6; q++) { c.push(tmpC.r, tmpC.g, tmpC.b); n.push(0, 1, 0); }
     };
     for (let i = row.r0; i < row.r0 + row.rn; i++) {
-      const o = i * 5, x1 = R[o], z1 = R[o + 1], x2 = R[o + 2], z2 = R[o + 3], tram = R[o + 4] & 1;
-      if (!tram) quad(x1, z1, x2, z2, 0, 3.4, 0.08, 0x77706a);
-      quad(x1, z1, x2, z2, -0.72, 0.12, tram ? 0.145 : 0.2, 0x9a9ea2);
-      quad(x1, z1, x2, z2, 0.72, 0.12, tram ? 0.145 : 0.2, 0x9a9ea2);
+      const o = i * 7, x1 = R[o], z1 = R[o + 1], x2 = R[o + 2], z2 = R[o + 3], tram = R[o + 4] & 1; Y1 = R[o + 5]; Y2 = R[o + 6];
+      const lift = M.T ? 0.12 : 0;
+      if (!tram) quad(x1, z1, x2, z2, 0, 3.4, 0.08 + lift, 0x77706a);
+      quad(x1, z1, x2, z2, -0.72, 0.12, (tram ? 0.145 : 0.2) + lift * 1.5, 0x9a9ea2);
+      quad(x1, z1, x2, z2, 0.72, 0.12, (tram ? 0.145 : 0.2) + lift * 1.5, 0x9a9ea2);
       if (tram) {
-        wires.push(x1, 6.2, z1, x2, 6.2, z2);
+        const w1 = M.T ? Y1 : 0, w2 = M.T ? Y2 : 0;
+        wires.push(x1, w1 + 6.2, z1, x2, w2 + 6.2, z2);
         const L = Math.hypot(x2 - x1, z2 - z1);
         if (((Math.abs(x1 * 13.1 + z1 * 7.3)) % 30) < L) { const dx = x2 - x1, dz = z2 - z1, nx = -dz / (L || 1), nz = dx / (L || 1); poles.push(x1 + nx * 4.2, z1 + nz * 4.2); }
       }
@@ -361,7 +411,7 @@ export class World {
     if (wires.length) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(wires, 3)); group.add(new THREE.LineSegments(g, this.wireMat)); }
     if (poles.length) {
       const im = new THREE.InstancedMesh(this.gTramPole, this.poleMat, poles.length / 2); const mt = new THREE.Matrix4();
-      for (let i = 0; i < poles.length / 2; i++) { mt.makeTranslation(poles[i * 2], terrainH(poles[i * 2], poles[i * 2 + 1]), poles[i * 2 + 1]); im.setMatrixAt(i, mt); }
+      for (let i = 0; i < poles.length / 2; i++) { mt.makeTranslation(poles[i * 2], terrainH(poles[i * 2], poles[i * 2 + 1]) - 0.3, poles[i * 2 + 1]); im.setMatrixAt(i, mt); }
       im.userData.shared = true; group.add(im);
     }
   }
@@ -414,6 +464,7 @@ export class World {
   }
 
   setNight(f) {
+    this.groundGlow = (1 - f) * 0.35; for (const m of this.terrainMats) { m.emissiveIntensity = m.map && m.map !== this.gGroundTex ? this.groundGlow : 0; }
     for (const m of this.wallMats) m.emissiveIntensity = f * 0.95;
     this.lampHeadMat.emissiveIntensity = f * 1.4; this.poolMat.opacity = Math.max(0, f - 0.3) * 0.75; this.poolMat.visible = f > 0.3;
     this.bulbMat.opacity = 0.2 + f * 0.8;
@@ -421,13 +472,14 @@ export class World {
   }
 
   // ---------- kolize s budovami ----------
-  collide(pos, r) {
+  collide(pos, r, y = null) {
     let hit = null;
     const i0 = Math.floor((pos.x - r) / CELL), i1 = Math.floor((pos.x + r) / CELL), j0 = Math.floor((pos.z - r) / CELL), j1 = Math.floor((pos.z + r) / CELL);
     for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
       const L = this.cells.get(i + ',' + j); if (!L) continue;
       for (const ent of L) { const E = ent.e;
-        for (let k = 0; k < E.length; k += 4) {
+        for (let k = 0; k < E.length; k += 6) {
+          if (y !== null && (y + 1.6 < E[k + 4] || y > E[k + 5])) continue;
           const x1 = E[k], z1 = E[k + 1], dx = E[k + 2] - x1, dz = E[k + 3] - z1, l2 = dx * dx + dz * dz || 1;
           let t = ((pos.x - x1) * dx + (pos.z - z1) * dz) / l2; t = t < 0 ? 0 : t > 1 ? 1 : t;
           const cx = x1 + dx * t, cz = z1 + dz * t; let ox = pos.x - cx, oz = pos.z - cz; const d = Math.hypot(ox, oz);
@@ -449,7 +501,7 @@ export class World {
   streetName(x, z) {
     const S = M.a.segs; let best = 0, bd = 22 * 22;
     for (const i of this.segmentsNear(x, z, 0).concat(this.segmentsNear(x, z, 1))) {
-      const o = i * 8; if (!S[o + 7] || S[o + 5] > 7) continue;
+      const o = i * 10; if (!S[o + 7] || S[o + 5] > 7) continue;
       const x1 = S[o], z1 = S[o + 1], dx = S[o + 2] - x1, dz = S[o + 3] - z1, l2 = dx * dx + dz * dz || 1;
       let t = ((x - x1) * dx + (z - z1) * dz) / l2; t = Math.max(0, Math.min(1, t));
       const d = (x1 + dx * t - x) ** 2 + (z1 + dz * t - z) ** 2; if (d < bd) { bd = d; best = S[o + 7]; }

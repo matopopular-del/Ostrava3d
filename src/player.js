@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { terrainH, waterAt } from './map.js';
+import { terrainH, groundH, spawnH, waterAt, M } from './map.js';
 import { makePerson, animatePerson } from './models.js';
 import { SAY_JACK, Ped } from './vehicles.js';
 
@@ -12,7 +12,7 @@ export class Player {
   }
   get vx() { return this.vehicle ? this.vehicle.vx : 0; }
   get vz() { return this.vehicle ? this.vehicle.vz : 0; }
-  place(x, z, h = 0) { this.x = x; this.z = z; this.h = h; this.y = terrainH(x, z); }
+  place(x, z, h = 0) { this.x = x; this.z = z; this.h = h; this.y = spawnH(x, z); this.vy = 0; }
   update(dt, inp, camYaw) {
     const g = this.game;
     if (this.vehicle) {
@@ -26,7 +26,7 @@ export class Player {
     }
     // chůze
     let mx = inp.jx, mz = -inp.jy; const len = Math.hypot(mx, mz);
-    this.swim = !!waterAt(this.x, this.z) && terrainH(this.x, this.z) < 0.5;
+    this.swim = !!waterAt(this.x, this.z) && this.y < terrainH(this.x, this.z) + (M.T ? 1 : 0.5);
     let sp = 0;
     if (len > 0.12) {
       const ang = camYaw + Math.PI - Math.atan2(mx, mz);
@@ -35,12 +35,12 @@ export class Player {
       this.x += Math.sin(ang) * sp * dt; this.z += Math.cos(ang) * sp * dt;
     }
     this.speed = sp;
-    const p = { x: this.x, z: this.z }; g.world.collide(p, 0.38); this.x = p.x; this.z = p.z;
+    const p = { x: this.x, z: this.z }; g.world.collide(p, 0.38, this.y); this.x = p.x; this.z = p.z;
     for (const c of g.traffic.cars) { const dx = this.x - c.x, dz = this.z - c.z, d = Math.hypot(dx, dz), md = c.K.W / 2 + 0.6; if (d < c.K.L / 2 + 0.4) { // obdélník auta
         const fx = Math.sin(c.h), fz = Math.cos(c.h), lf = dx * fx + dz * fz, ll = dx * fz - dz * fx;
         if (Math.abs(lf) < c.K.L / 2 + 0.3 && Math.abs(ll) < md) { const push = md - Math.abs(ll); this.x += fz * push * Math.sign(ll || 1); this.z -= fx * push * Math.sign(ll || 1);
           if (c.speed > 9 && c !== this.vehicle) g.onPlayerHit(c); } } }
-    const ground = terrainH(this.x, this.z) - (this.swim ? 1.25 : 0);
+    const ground = groundH(this.x, this.z, this.y) - (this.swim ? 1.25 : 0);
     if (inp.jump && this.y <= ground + 0.01 && !this.swim) this.vy = 5.6;
     this.vy -= 18 * dt; this.y += this.vy * dt; if (this.y < ground) { this.y = ground; this.vy = 0; }
     this.mesh.position.set(this.x, this.y, this.z); this.mesh.rotation.y = this.h;
@@ -61,8 +61,8 @@ export class Player {
     if (!force && v.speed > 6) return;
     v.keep = false; this.vehicle = null; this.mesh.visible = true;
     const sx = Math.cos(v.h), sz = -Math.sin(v.h);
-    this.x = v.x - sx * (v.K.W / 2 + 0.9); this.z = v.z - sz * (v.K.W / 2 + 0.9); this.y = terrainH(this.x, this.z); this.h = v.h;
-    const p = { x: this.x, z: this.z }; if (this.game.world.collide(p, 0.4)) { this.x = v.x + sx * (v.K.W / 2 + 0.9); this.z = v.z + sz * (v.K.W / 2 + 0.9); }
+    this.x = v.x - sx * (v.K.W / 2 + 0.9); this.z = v.z - sz * (v.K.W / 2 + 0.9); this.y = groundH(this.x, this.z, v.y); this.h = v.h;
+    const p = { x: this.x, z: this.z }; if (this.game.world.collide(p, 0.4, this.y)) { this.x = v.x + sx * (v.K.W / 2 + 0.9); this.z = v.z + sz * (v.K.W / 2 + 0.9); }
     this.game.audio.engine(false, 0, 0);
   }
 }

@@ -19,7 +19,16 @@ export async function loadMap(onProgress) {
   M.tramAdj = adjacency(M.a.tramNodes, M.a.tramEdges);
   M.names = meta.names;
   const hx = meta.named.halda ? meta.named.halda.x : 1605, hz = meta.named.halda ? meta.named.halda.z : -452;
-  M.halda = { x: hx + 40, z: hz + 60 };
+  M.T = meta.terrainInfo || null;
+  M.halda = M.T ? { x: hx, z: hz } : { x: hx + 40, z: hz + 60 };
+  M.hasOrto = !!(meta.orto && meta.orto.length); M.ortoSet = new Set(meta.orto || []); M.ortoHi = new Set(meta.ortoHi || []);
+  // mřížka mostů (pro výšku vozovky na mostě)
+  M.bridges = new Map(); const S = M.a.segs;
+  for (let i = 0; i < S.length / 10; i++) if (S[i * 10 + 6] & 1) {
+    const o = i * 10; for (const [x, z] of [[S[o], S[o + 1]], [S[o + 2], S[o + 3]], [(S[o] + S[o + 2]) / 2, (S[o + 1] + S[o + 3]) / 2]]) {
+      const k = Math.floor(x / 25) + ',' + Math.floor(z / 25); let L = M.bridges.get(k); if (!L) M.bridges.set(k, L = []); if (!L.includes(i)) L.push(i);
+    }
+  }
   return M;
 }
 function adjacency(nodes, edges) {
@@ -31,6 +40,13 @@ export const CH = () => M.meta.CH;
 
 // Halda Ema – jediný větší kopec; jinak je Ostrava rovná
 export function terrainH(x, z) {
+  const T = M.T;
+  if (T) {
+    let fx = (x - T.x0) / T.dx, fy = (z - T.z0) / T.dz;
+    fx = fx < 0 ? 0 : fx > T.w - 1.001 ? T.w - 1.001 : fx; fy = fy < 0 ? 0 : fy > T.h - 1.001 ? T.h - 1.001 : fy;
+    const i = fx | 0, j = fy | 0, ax = fx - i, ay = fy - j, k = j * T.w + i, A = M.a.terrain;
+    return ((A[k] * (1 - ax) + A[k + 1] * ax) * (1 - ay) + (A[k + T.w] * (1 - ax) + A[k + T.w + 1] * ax) * ay) * T.scale;
+  }
   const h = M.halda; if (!h) return 0;
   const dx = x - h.x, dz = z - h.z;
   const u = (dx * 0.8 + dz * 0.6) / 430, v = (-dx * 0.6 + dz * 0.8) / 300;
@@ -39,6 +55,31 @@ export function terrainH(x, z) {
   const s = 0.5 + 0.5 * Math.cos(d * Math.PI);
   return 52 * s * s * (1 + 0.06 * Math.sin(x * 0.03) * Math.cos(z * 0.027)) + 3 * s * Math.sin(x * 0.011 + z * 0.017);
 }
+// výška povrchu, po kterém se jezdí/chodí: terén, nebo mostovka (pokud je objekt u ní)
+export function groundH(x, z, curY = -1e9) {
+  let best = terrainH(x, z);
+  const L = M.bridges && M.bridges.get(Math.floor(x / 25) + ',' + Math.floor(z / 25)); if (!L) return best;
+  const S = M.a.segs;
+  for (const i of L) {
+    const o = i * 10, x1 = S[o], z1 = S[o + 1], dx = S[o + 2] - x1, dz = S[o + 3] - z1, l2 = dx * dx + dz * dz || 1;
+    let t = ((x - x1) * dx + (z - z1) * dz) / l2; if (t < -0.05 || t > 1.05) continue; t = Math.max(0, Math.min(1, t));
+    if (Math.hypot(x1 + dx * t - x, z1 + dz * t - z) > S[o + 4] / 2 + 1.2) continue;
+    const y = S[o + 8] + (S[o + 9] - S[o + 8]) * t + 0.15;
+    if (y > best && y <= curY + 1.6) best = y;
+  }
+  return best;
+}
+// výška pro postavení auta/hráče: leží-li bod na mostě (nejbližší silnice je most), vrátí mostovku
+export function spawnH(x, z) {
+  const T = terrainH(x, z), S = M.a.segs, CHs = M.meta.CH; let bd = 1e9, by = T;
+  const cx = Math.floor(x / CHs), cz = Math.floor(z / CHs);
+  for (let i = cx - 1; i <= cx + 1; i++) for (let j = cz - 1; j <= cz + 1; j++) { const r = M.chunkIdx.get(i + ',' + j); if (!r) continue;
+    for (let k = r.s0; k < r.s0 + r.sn; k++) { const o = k * 10; if (S[o + 5] > 7) continue; const x1 = S[o], z1 = S[o + 1], dx = S[o + 2] - x1, dz = S[o + 3] - z1, l2 = dx * dx + dz * dz || 1;
+      let t = ((x - x1) * dx + (z - z1) * dz) / l2; t = Math.max(0, Math.min(1, t)); const d = Math.hypot(x1 + dx * t - x, z1 + dz * t - z) - S[o + 4] / 2;
+      if (d < bd) { bd = d; by = (S[o + 6] & 1) && M.T ? S[o + 8] + (S[o + 9] - S[o + 8]) * t + 0.15 : T; } } }
+  return bd < 1.5 ? Math.max(T, by) : T;
+}
+export function onBridge(x, z) { return !!(M.bridges && M.bridges.get(Math.floor(x / 25) + ',' + Math.floor(z / 25))); }
 export function waterAt(x, z) {
   const mi = M.meta.maskInfo; const i = Math.floor((x - mi.x0) / mi.res), j = Math.floor((z - mi.z0) / mi.res);
   if (i < 0 || j < 0 || i >= mi.w || j >= mi.h) return false;

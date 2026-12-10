@@ -81,7 +81,7 @@ export function drawMap(ctx, W, H, cx, cz, mpp, rot, detail) {
   for (const [cls, col] of passes) {
     if (mpp > 5 && cls >= 6) continue; if (mpp > 12 && cls >= 5) continue;
     ctx.beginPath(); let wsum = 0, wn = 0;
-    for (const r of rows) for (let i = r.s0; i < r.s0 + r.sn; i++) { const o = i * 8; if (S[o + 5] !== cls) continue; ctx.moveTo(S[o], S[o + 1]); ctx.lineTo(S[o + 2], S[o + 3]); wsum += S[o + 4]; wn++; }
+    for (const r of rows) for (let i = r.s0; i < r.s0 + r.sn; i++) { const o = i * 10; if (S[o + 5] !== cls) continue; ctx.moveTo(S[o], S[o + 1]); ctx.lineTo(S[o + 2], S[o + 3]); wsum += S[o + 4]; wn++; }
     if (!wn) continue;
     ctx.strokeStyle = col; ctx.lineWidth = Math.max(wsum / wn * (cls <= 3 ? 1.2 : 1), mpp * (cls <= 3 ? 2.2 : 1.2)); ctx.stroke();
   }

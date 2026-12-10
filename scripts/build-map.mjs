@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import zlib from 'node:zlib';
 import { ShapeUtils, Vector2 } from 'three';
+import { loadOrto, buildOrtoChunks } from './build-orto.mjs';
 
 const SRC = 'data/osm';
 const OUT = 'app/src/main/assets';
@@ -11,6 +12,24 @@ const LON0 = 18.2925, LAT0 = 49.8357; // Masarykovo náměstí
 const KX = Math.cos(LAT0 * Math.PI / 180) * 111320, KZ = 110574;
 const CH = 200; // velikost chunku v metrech
 const proj = ([lon, lat]) => [(lon - LON0) * KX, -(lat - LAT0) * KZ];
+
+// ---------- data ČÚZK (výšky z laserového skenování, ortofoto) ----------
+let CZ = null;
+if (fs.existsSync('data/cuzk/meta.json')) {
+  const cm = JSON.parse(fs.readFileSync('data/cuzk/meta.json', 'utf8'));
+  const rd = (f) => { const b = zlib.gunzipSync(fs.readFileSync(f)); return new Uint16Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length)); };
+  CZ = { meta: cm, ndsm: rd('data/cuzk/ndsm_2m.u16.gz'), dtm: rd('data/cuzk/dtm_4m.u16.gz') };
+  console.log('ČÚZK: nDSM', cm.ndsm.w, 'x', cm.ndsm.h, 'DTM', cm.dtm.w, 'x', cm.dtm.h);
+}
+function gridAt(g, arr, x, z) {
+  const lon = LON0 + x / KX, lat = LAT0 - z / KZ;
+  let fx = (lon - g.lon0) / g.deg - 0.5, fy = (g.lat1 - lat) / g.deg - 0.5;
+  fx = Math.max(0, Math.min(g.w - 1.001, fx)); fy = Math.max(0, Math.min(g.h - 1.001, fy));
+  const i = Math.floor(fx), j = Math.floor(fy), ax = fx - i, ay = fy - j, k = j * g.w + i;
+  return ((arr[k] * (1 - ax) + arr[k + 1] * ax) * (1 - ay) + (arr[k + g.w] * (1 - ax) + arr[k + g.w + 1] * ax) * ay) * g.scale;
+}
+const dtmAt = (x, z) => CZ ? gridAt(CZ.meta.dtm, CZ.dtm, x, z) : 0;
+const ORTO = CZ ? await loadOrto() : null;
 
 function* read(name) {
   const txt = zlib.gunzipSync(fs.readFileSync(`${SRC}/${name}.geojsonseq.gz`)).toString('utf8');
@@ -171,6 +190,63 @@ for (const b of blds) {
 function chunkKey(x, z) { return [Math.floor(x / CH), Math.floor(z / CH)]; }
 console.timeEnd('budovy'); console.log('budov:', B.length, 'části:', parts.length);
 
+// ---------- výšky a střechy z laserového skenování (DMP 1G − DMR 5G) ----------
+let bmask = null;
+if (CZ) {
+  console.time('lidar budovy');
+  const g = CZ.meta.ndsm, ND = CZ.ndsm; bmask = new Uint8Array(g.w * g.h);
+  const toPix = (x, z) => [((LON0 + x / KX) - g.lon0) / g.deg - 0.5, (g.lat1 - (LAT0 - z / KZ)) / g.deg - 0.5];
+  const pixXZ = (i, j) => [(g.lon0 + (i + 0.5) * g.deg - LON0) * KX, -((g.lat1 - (j + 0.5) * g.deg) - LAT0) * KZ];
+  const edgeDist = (x, z, r) => { let d = 1e9; for (let i = 0; i < r.length; i++) { const a = r[i], b = r[(i + 1) % r.length]; const dx = b[0] - a[0], dz = b[1] - a[1], l2 = dx * dx + dz * dz || 1; let t = ((x - a[0]) * dx + (z - a[1]) * dz) / l2; t = Math.max(0, Math.min(1, t)); d = Math.min(d, Math.hypot(a[0] + dx * t - x, a[1] + dz * t - z)); } return d; };
+  const raster = (b, cb) => {
+    let i0 = 1e9, i1 = -1e9, j0 = 1e9, j1 = -1e9;
+    for (const q of b.outer) { const [i, j] = toPix(q[0], q[1]); i0 = Math.min(i0, i); i1 = Math.max(i1, i); j0 = Math.min(j0, j); j1 = Math.max(j1, j); }
+    for (let j = Math.max(0, Math.floor(j0)); j <= Math.min(g.h - 1, Math.ceil(j1)); j++) for (let i = Math.max(0, Math.floor(i0)); i <= Math.min(g.w - 1, Math.ceil(i1)); i++) {
+      const [x, z] = pixXZ(i, j); if (!pip(x, z, b.outer) || b.holes.some(h => pip(x, z, h))) continue; cb(i, j, x, z);
+    }
+  };
+  for (const b of [...outlines, ...parts]) raster(b, (i, j) => { const k = j * g.w + i; bmask[k] = 1; if (i > 0) bmask[k - 1] = 1; if (i < g.w - 1) bmask[k + 1] = 1; if (j > 0) bmask[k - g.w] = 1; if (j < g.h - 1) bmask[k + g.w] = 1; });
+  let nL = 0, nP = 0, nC = 0; const px = [0, 0, 0];
+  for (const b of B) {
+    const vals = [], edge = [], inner = [];
+    raster(b, (i, j, x, z) => { const v = ND[j * g.w + i] * g.scale; vals.push(v); const d = edgeDist(x, z, b.outer); if (d < 2.4) edge.push(v); else if (inner.length < 400) inner.push([x, z]); });
+    // barva střechy z ortofota
+    if (ORTO) {
+      const pts2 = inner.length ? inner : [b.c]; let r = 0, gg = 0, bb = 0, n = 0;
+      for (let k = 0; k < pts2.length; k += Math.max(1, Math.floor(pts2.length / 40))) if (ORTO.sample(pts2[k][0], pts2[k][1], px)) { r += px[0]; gg += px[1]; bb += px[2]; n++; }
+      if (n) { const f = (v) => Math.max(0, Math.min(255, Math.round(v / n * 1.06))); r = f(r); gg = f(gg); bb = f(bb); const m = (r + gg + bb) / 3; const sat = (v) => Math.max(0, Math.min(255, Math.round(m + (v - m) * 1.2))); b.rc = (sat(r) << 16) | (sat(gg) << 8) | sat(bb); nC++; }
+    }
+    if (vals.length < 3) continue;
+    const tagged = !isNaN(num(b.p.height));
+    if (b.isPart && tagged) continue; // ručně modelované 3D části (věže) necháme
+    vals.sort((a, c) => a - c); edge.sort((a, c) => a - c);
+    const q = (p2) => vals[Math.min(vals.length - 1, Math.floor(p2 * (vals.length - 1)))];
+    const ridge = q(0.95), body = q(0.85), eave = edge.length >= 3 ? edge[Math.floor(edge.length / 2)] : q(0.3);
+    if (ridge < 2.3) continue; // budova v laserových datech není (nová?) – necháme odhad z OSM
+    nL++;
+    const rh = ridge - eave, osmShape = ROOF_SHAPES[b.p['roof:shape']];
+    const rectish = b.A / b.ob.A > 0.82 && b.outer.length <= 8 && b.holes.length === 0;
+    if (rh > 1.5 && eave > 2.2 && rh < ridge * 0.75 && b.A < 6000) {
+      nP++;
+      b.h = Math.max(b.minH + 1.5, ridge); b.roofH = Math.min(rh, 14, (b.h - b.minH) * 0.85);
+      if (osmShape > 0 && !(osmShape === 1 || osmShape === 2) || (osmShape > 0 && rectish)) b.shape = osmShape;
+      else if (rectish) { // sedlová, nebo valbová? podíváme se na štíty
+        const c = Math.cos(b.ob.ang), s2 = Math.sin(b.ob.ang), ob = b.ob, along = (ob.mxx - ob.mnx) >= (ob.mxz - ob.mnz);
+        const um = (ob.mnx + ob.mxx) / 2, vm = (ob.mnz + ob.mxz) / 2;
+        const ends = along ? [[ob.mnx + 1.3, vm], [ob.mxx - 1.3, vm]] : [[um, ob.mnz + 1.3], [um, ob.mxz - 1.3]];
+        const ev = ends.map(([u, v]) => gridAt(g, ND, u * c - v * s2, u * s2 + v * c));
+        b.shape = (ev[0] + ev[1]) / 2 > eave + rh * 0.55 ? 1 : 2;
+      } else b.shape = 5; // valba po obvodu (bloky do L/U, s dvorem)
+    } else {
+      b.h = Math.max(b.minH + 1, body, 2.6); b.roofH = 0;
+      if (osmShape === 4 || osmShape === 3) { b.shape = osmShape; b.roofH = Math.min(ridge - q(0.5), (b.h - b.minH) * 0.6); } else b.shape = 0;
+    }
+    if ((b.shape === 3 || b.shape === 4) && b.holes.length) b.shape = 5;
+    if (b.style === 0 && b.h - b.roofH > 20) b.style = 1;
+  }
+  console.timeEnd('lidar budovy'); console.log('výška z laseru:', nL, 'šikmé střechy:', nP, 'barva střechy z ortofota:', nC);
+}
+
 // ---------- SILNICE ----------
 console.time('silnice');
 const RW = { motorway: 22, trunk: 17, primary: 14, secondary: 12, tertiary: 10, unclassified: 7, residential: 7, living_street: 6, service: 4.5, pedestrian: 6, motorway_link: 7, trunk_link: 7, primary_link: 7, secondary_link: 7, tertiary_link: 7, footway: 2.4, cycleway: 2.4 };
@@ -179,6 +255,13 @@ const DRIVE = new Set(['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 
 const names = []; const nameIdx = new Map();
 const nm = (s) => { if (!s) return 0; if (!nameIdx.has(s)) { nameIdx.set(s, names.length + 1); names.push(s); } return nameIdx.get(s); };
 const segs = []; const paved = []; const driveWays = [];
+// výška podél čáry: mosty lineárně mezi konci (laserový terén mosty nemá), jinak terén
+function lineHeights(pts, bridge) {
+  if (!bridge) return (i, a, x, z) => dtmAt(x, z);
+  const cum = [0]; for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+  const T = cum[cum.length - 1] || 1, h0 = dtmAt(...pts[0]), h1 = dtmAt(...pts[pts.length - 1]);
+  return (i, a) => { const d = cum[i] + (cum[i + 1] - cum[i]) * a; return h0 + (h1 - h0) * d / T; };
+}
 for (const f of read('roads')) {
   const p = f.properties, g = f.geometry, hw = p.highway;
   if (!(hw in RW) || p.tunnel === 'yes' || p.tunnel === 'building_passage' && false) continue;
@@ -199,13 +282,15 @@ for (const f of read('roads')) {
   const ni = nm(p.name);
   for (const ln of lines) {
     const pts = ln.map(proj);
+    const yAt = lineHeights(pts, flags & 1);
     for (let i = 0; i < pts.length - 1; i++) {
       const [x1, z1] = pts[i], [x2, z2] = pts[i + 1];
       const L = Math.hypot(x2 - x1, z2 - z1); if (L < 0.05) continue;
-      const n = Math.ceil(L / CH);
+      const n = Math.ceil(L / (CZ ? 15 : CH));
       for (let k = 0; k < n; k++) {
         const a = k / n, b2 = (k + 1) / n;
-        segs.push({ x1: x1 + (x2 - x1) * a, z1: z1 + (z2 - z1) * a, x2: x1 + (x2 - x1) * b2, z2: z1 + (z2 - z1) * b2, w, cls: RCLS[hw], flags, ni });
+        const sx1 = x1 + (x2 - x1) * a, sz1 = z1 + (z2 - z1) * a, sx2 = x1 + (x2 - x1) * b2, sz2 = z1 + (z2 - z1) * b2;
+        segs.push({ x1: sx1, z1: sz1, x2: sx2, z2: sz2, w, cls: RCLS[hw], flags, ni, y1: yAt(i, a, sx1, sz1), y2: yAt(i, b2, sx2, sz2) });
       }
     }
     if (DRIVE.has(hw)) driveWays.push({ ln, ow, w, cls: RCLS[hw], ni });
@@ -243,10 +328,14 @@ for (const f of read('rail')) {
   if (p.tunnel === 'yes') continue;
   const lines = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
   const tram = p.railway === 'tram' ? 1 : 0;
-  const service = p.service ? 1 : 0;
+  const service = p.service ? 1 : 0, bridge = p.bridge && p.bridge !== 'no' ? 1 : 0;
   for (const ln of lines) {
-    const pts = ln.map(proj);
-    for (let i = 0; i < pts.length - 1; i++) rails.push({ x1: pts[i][0], z1: pts[i][1], x2: pts[i + 1][0], z2: pts[i + 1][1], tram, service });
+    const pts = ln.map(proj); const yAt = lineHeights(pts, bridge);
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [x1, z1] = pts[i], [x2, z2] = pts[i + 1], L = Math.hypot(x2 - x1, z2 - z1), n = Math.max(1, Math.ceil(L / (CZ ? 15 : 1e9)));
+      for (let k = 0; k < n; k++) { const a = k / n, b2 = (k + 1) / n; const ax = x1 + (x2 - x1) * a, az = z1 + (z2 - z1) * a, bx = x1 + (x2 - x1) * b2, bz = z1 + (z2 - z1) * b2;
+        rails.push({ x1: ax, z1: az, x2: bx, z2: bz, tram, service, bridge, y1: yAt(i, a, ax, az), y2: yAt(i, b2, bx, bz) }); }
+    }
     if (tram && !service) tramWays.push({ ln, ow: 0, w: 3, cls: 0, ni: 0 });
   }
 }
@@ -271,7 +360,7 @@ for (const f of read('green')) {
     const holes = poly.slice(1).map(ringOf);
     const A = Math.abs(area(o));
     greens.push({ o, holes, kind, c: centroid(o), A, name: p.name });
-    const dens = kind === 2 ? 1 / 140 : kind === 0 && (t === 'park' || t === 'garden') ? 1 / 220 : kind === 3 ? 1 / 160 : kind === 1 ? 1 / 300 : 0;
+    const dens = CZ ? 0 : kind === 2 ? 1 / 140 : kind === 0 && (t === 'park' || t === 'garden') ? 1 / 220 : kind === 3 ? 1 / 160 : kind === 1 ? 1 / 300 : 0;
     if (dens) {
       const n = Math.min(Math.round(A * dens), 6000);
       let mnx = 1e9, mxx = -1e9, mnz = 1e9, mxz = -1e9; for (const q of o) { mnx = Math.min(mnx, q[0]); mxx = Math.max(mxx, q[0]); mnz = Math.min(mnz, q[1]); mxz = Math.max(mxz, q[1]); }
@@ -290,7 +379,7 @@ for (const f of read('pois')) {
   if (!c && g.type === 'MultiPolygon') { const r = g.coordinates[0][0]; c = [r.reduce((a, q) => a + q[0], 0) / r.length, r.reduce((a, q) => a + q[1], 0) / r.length]; }
   if (!c) continue;
   const [x, z] = proj(c);
-  if (p.natural === 'tree') { trees.push([x, z, rand() < 0.3 ? 1 : 0, 0.8 + rand() * 0.5]); continue; }
+  if (p.natural === 'tree') { if (!CZ) trees.push([x, z, rand() < 0.3 ? 1 : 0, 0.8 + rand() * 0.5]); continue; }
   if (p.place && ['suburb', 'quarter', 'neighbourhood', 'city', 'village'].includes(p.place) && p.name) places.push({ x: Math.round(x), z: Math.round(z), n: p.name, t: p.place });
   if (p.railway === 'tram_stop' && p.name) stops.push({ x: Math.round(x * 10) / 10, z: Math.round(z * 10) / 10, n: p.name });
   const mm = p.man_made;
@@ -371,6 +460,31 @@ for (const s of segs) if (s.flags & 1) { // mosty pro chodce taky
 const maskBits = new Uint8Array(Math.ceil(MW * MH / 8));
 for (let i = 0; i < mask.length; i++) if (mask[i]) maskBits[i >> 3] |= 1 << (i & 7);
 
+// ---------- stromy z laserového skenování ----------
+if (CZ) {
+  console.time('stromy');
+  const g = CZ.meta.ndsm, ND = CZ.ndsm, W = g.w, H = g.h; const px = [0, 0, 0]; let rej = 0;
+  const nearChimney = (x, z) => pois.some(p => (p.t === 'chimney' || p.t === 'headframe' || p.t === 'mast') && Math.abs(p.x - x) < 8 && Math.abs(p.z - z) < 8);
+  const RX = 3, RZ = 2;
+  for (let j = RZ; j < H - RZ; j++) for (let i = RX; i < W - RX; i++) {
+    const k = j * W + i, v = ND[k]; if (v < 40 || v > 420 || bmask[k]) continue;
+    let max = true;
+    for (let dj = -RZ; dj <= RZ && max; dj++) for (let di = -RX; di <= RX; di++) { if (!di && !dj) continue; const u = ND[k + dj * W + di]; if (u > v || (u === v && (dj < 0 || (dj === 0 && di < 0)))) { max = false; break; } }
+    if (!max) continue;
+    const x = (g.lon0 + (i + 0.5) * g.deg - LON0) * KX, z = -((g.lat1 - (j + 0.5) * g.deg) - LAT0) * KZ;
+    const mi = Math.floor((x - bx0) / MR), mj = Math.floor((z - bz0) / MR); if (mi >= 0 && mj >= 0 && mi < MW && mj < MH && mask[mj * MW + mi]) continue;
+    let con = 0;
+    if (ORTO && ORTO.sample(x, z, px)) {
+      const [r, gg, b] = px, br = (r + gg + b) / 3;
+      if (br > 150 || (Math.abs(r - gg) < 10 && Math.abs(gg - b) < 10 && br > 95) || r > gg + 25) { rej++; continue; } // auta, stožáry, jeřáby
+      con = gg > r * 1.25 && b > r * 1.0 && br < 58 ? 1 : 0;
+    }
+    if (nearChimney(x, z)) continue;
+    const h = v * g.scale; trees.push([x, z, con, Math.max(0.45, Math.min(2.8, h / 8.6))]);
+  }
+  console.timeEnd('stromy'); console.log('stromů z laseru:', trees.length, 'vyřazeno podle ortofota:', rej);
+}
+
 // ---------- serializace ----------
 const arrays = {}; const meta = {};
 function put(name, arr) { arrays[name] = arr; }
@@ -408,7 +522,7 @@ trees.forEach((t, i) => ck(t[0], t[1]).t.push(i));
   for (const k of gChunk.keys()) { const [x, z] = k.split(',').map(Number); ck(x * CH + 1, z * CH + 1); }
   for (const k of chunks.keys()) {
     const c = chunks.get(k); const [cx, cz] = k.split(',').map(Number);
-    const row = { k, b0: bInfo.length / 12, bn: c.b.length, s0: sArr.length / 8, sn: c.s.length, r0: rArr.length / 5, rn: c.r.length, t0: tArr.length / 4, tn: c.t.length, g0: gTri.length / 3, gn: 0 };
+    const row = { k, b0: bInfo.length / 12, bn: c.b.length, s0: sArr.length / 10, sn: c.s.length, r0: rArr.length / 7, rn: c.r.length, t0: tArr.length / 4, tn: c.t.length, g0: gTri.length / 3, gn: 0 };
     for (const i of c.b) {
       const b = B[i];
       const rings = [b.outer, ...b.holes];
@@ -423,8 +537,8 @@ trees.forEach((t, i) => ck(t[0], t[1]).t.push(i));
       // obb pro sedlové střechy uložíme do roofIdx jako 4 floaty? -> do zvláštního pole
       void ptStart;
     }
-    for (const i of c.s) { const s = segs[i]; sArr.push(s.x1, s.z1, s.x2, s.z2, s.w, s.cls, s.flags, s.ni); }
-    for (const i of c.r) { const s = rails[i]; rArr.push(s.x1, s.z1, s.x2, s.z2, s.tram | (s.service << 1)); }
+    for (const i of c.s) { const s = segs[i]; sArr.push(s.x1, s.z1, s.x2, s.z2, s.w, s.cls, s.flags, s.ni, s.y1 ?? 0, s.y2 ?? 0); }
+    for (const i of c.r) { const s = rails[i]; rArr.push(s.x1, s.z1, s.x2, s.z2, s.tram | (s.service << 1) | (s.bridge << 2), s.y1 ?? 0, s.y2 ?? 0); }
     for (const i of c.t) { const t = trees[i]; tArr.push(t[0], t[1], t[2], t[3]); }
     const gl = gChunk.get(k) || []; for (const v of gl) gTri.push(v); row.gn = gl.length / 3;
     chunkTable.push(row);
@@ -443,6 +557,23 @@ function packGraph(G, pre) {
 }
 packGraph(road, 'road'); packGraph(tram, 'tram');
 put('mask', maskBits);
+
+// terén + ortofoto
+if (CZ) {
+  const g = CZ.meta.dtm;
+  put('terrain', CZ.dtm);
+  const dx = g.deg * KX, dz = g.deg * KZ;
+  meta.terrainInfo = { x0: (g.lon0 - LON0) * KX + dx / 2, z0: -(g.lat1 - LAT0) * KZ + dz / 2, dx, dz, w: g.w, h: g.h, scale: g.scale };
+}
+if (ORTO) {
+  console.time('ortofoto');
+  const keys = []; const x0 = (18.140 - LON0) * KX, x1 = (18.330 - LON0) * KX, z0 = -(49.865 - LAT0) * KZ, z1 = -(49.790 - LAT0) * KZ;
+  for (let cx = Math.floor(x0 / CH); cx <= Math.floor(x1 / CH); cx++) for (let cz = Math.floor(z0 / CH); cz <= Math.floor(z1 / CH); cz++) keys.push(cx + ',' + cz);
+  fs.rmSync(`${OUT}/orto`, { recursive: true, force: true });
+  meta.orto = await buildOrtoChunks(ORTO, keys, CH, `${OUT}/orto`);
+  meta.ortoHi = meta.orto.filter(k => { const [cx, cz] = k.split(',').map(Number); return ORTO.inCenter((cx + 0.5) * CH, (cz + 0.5) * CH); });
+  console.timeEnd('ortofoto');
+}
 
 let off = 0; const parts2 = [];
 for (const [k, a] of Object.entries(arrays)) {

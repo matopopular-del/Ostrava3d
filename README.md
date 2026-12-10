@@ -2,9 +2,10 @@
 
 3D hra ve stylu GTA odehrávající se ve skutečné Ostravě – pro Android.
 
-Celé město je postavené z dat OpenStreetMap: 42 000 budov podle skutečných půdorysů a výšek
-(věž Nové radnice, Bolt Tower na vysoké peci, katedrála, Gong, Trojhalí), silnice s jednosměrkami,
-tramvajové tratě se zastávkami, Ostravice s mosty, parky, lesy, komíny a těžní věže.
+Celé město je postavené ze skutečných dat:
+- **OpenStreetMap** – půdorysy 42 000 budov, silnice s jednosměrkami, tramvajové tratě se zastávkami, řeky, komíny, těžní věže
+- **ČÚZK – DMP 1G a DMR 5G** (laserové skenování) – skutečné výšky budov a tvary střech, 80 000 stromů na skutečných místech, terén (Halda Ema, údolí Ostravice)
+- **ČÚZK – Ortofoto ČR** – letecké snímky jako povrch země a barvy střech
 
 ## Stažení
 
@@ -26,6 +27,7 @@ Na telefonu povol instalaci z neznámých zdrojů.
 | Krok | Co dělá |
 |---|---|
 | `.github/workflows/fetch-osm.yml` | stáhne extrakt ČR z Geofabriku a vyřízne Ostravu do `data/osm/` |
+| `.github/workflows/fetch-cuzk.yml` | stáhne ortofoto a výškové modely ČÚZK do `data/cuzk/` |
 | `scripts/build-map.mjs` | převede OSM data do `map.bin` + `map.json` (herní formát) |
 | `npm run build` | zabalí hru (`src/`, Three.js) do `game.js` |
 | `.github/workflows/build-apk.yml` | sestaví APK (WebView obal) a vydá ho do Releases |
@@ -36,3 +38,4 @@ pak `python3 -m http.server` ve složce `app/src/main/assets`.
 ## Licence dat
 
 Mapová data © přispěvatelé OpenStreetMap, licence ODbL – https://www.openstreetmap.org/copyright
+Ortofoto ČR, DMR 5G, DMP 1G © ČÚZK, licence CC BY 4.0
