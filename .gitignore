@@ -5,3 +5,7 @@ build/
 local.properties
 *.iml
 .idea/
+# generuje se při buildu (npm run build, scripts/build-map.mjs)
+app/src/main/assets/game.js
+app/src/main/assets/map.bin
+app/src/main/assets/map.json

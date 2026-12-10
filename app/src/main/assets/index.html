@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Ostrava 3D</title>
+<style>
+:root{--ink:#f4f1ea;--y:#ffd23d;--b:#2a6fd6;--bg:rgba(12,16,22,.72);--r:14px}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+html,body{margin:0;height:100%;overflow:hidden;background:#11161c;color:var(--ink);font:15px/1.3 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;touch-action:none}
+canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block}
+.hud{position:fixed;inset:0;pointer-events:none;padding:max(10px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
+#money{position:absolute;top:12px;left:16px;font:800 26px/1 system-ui;color:#9cf27a;text-shadow:0 2px 0 #000,0 0 8px #000;letter-spacing:.5px}
+#stars{position:absolute;top:44px;left:16px;font-size:22px;letter-spacing:2px;text-shadow:0 2px 3px #000}
+#stars .on{color:var(--y)}#stars .off{color:rgba(255,255,255,.22)}#stars.blink .on{animation:bl .5s steps(2) infinite}
+@keyframes bl{50%{opacity:.25}}
+#obj{position:absolute;top:12px;left:50%;transform:translateX(-50%);max-width:46%;text-align:center;background:var(--bg);padding:8px 14px;border-radius:10px;font-weight:600;font-size:14px}
+#obj:empty{display:none}
+#timer{position:absolute;top:52px;left:50%;transform:translateX(-50%);font:800 24px/1 system-ui;color:#fff;text-shadow:0 2px 0 #000}
+#timer.low{color:#ff5a4a}
+#mapwrap{position:absolute;top:10px;right:14px;width:150px;height:150px;border-radius:50%;overflow:hidden;border:3px solid rgba(0,0,0,.6);box-shadow:0 2px 10px rgba(0,0,0,.5);background:#2b3a2c}
+#mini{width:100%;height:100%}
+#north{position:absolute;top:2px;left:50%;transform:translateX(-50%);font:800 12px system-ui;color:#fff;text-shadow:0 1px 2px #000}
+#street{position:absolute;top:166px;right:14px;width:190px;text-align:right;font-weight:700;font-size:13px;text-shadow:0 1px 3px #000}
+#speed{position:absolute;top:186px;right:14px;font:800 22px/1 system-ui;text-shadow:0 2px 0 #000}
+#speed small{font-size:12px;opacity:.8}
+#district{position:absolute;left:20px;bottom:44%;font:900 34px/1 Georgia,serif;font-style:italic;color:#fff;text-shadow:0 3px 0 #000,0 0 14px rgba(0,0,0,.8);opacity:0;transition:opacity .8s}
+#district.show{opacity:1}
+#big{position:absolute;top:28%;left:0;right:0;text-align:center;opacity:0;transition:opacity .4s}
+#big.show{opacity:1}
+#big b{display:block;font:900 40px/1 Georgia,serif;font-style:italic;color:var(--y);text-shadow:0 3px 0 #000,0 0 16px #000}
+#big span{display:block;margin-top:6px;font-weight:700;font-size:16px;text-shadow:0 2px 3px #000}
+#toast{position:absolute;left:50%;bottom:120px;transform:translateX(-50%);background:var(--bg);padding:8px 16px;border-radius:10px;font-weight:600;opacity:0;transition:opacity .3s;max-width:60%;text-align:center}
+#toast.show{opacity:1}
+#dialog{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);width:min(560px,56%);background:rgba(10,14,20,.86);border-left:4px solid var(--y);padding:10px 14px;border-radius:8px;opacity:0;transition:opacity .3s}
+#dialog.show{opacity:1}#dialog b{color:var(--y);display:block;font-size:13px}
+.bubble{position:absolute;transform:translate(-50%,-100%);background:#fff;color:#111;padding:4px 9px;border-radius:10px;font-weight:700;font-size:13px;white-space:nowrap}
+.bubble:after{content:"";position:absolute;left:50%;bottom:-6px;border:6px solid transparent;border-top-color:#fff;border-bottom:0;transform:translateX(-50%)}
+/* ovládání */
+#ctl{position:fixed;inset:0;pointer-events:auto}
+#stick{position:absolute;width:130px;height:130px;border-radius:50%;background:rgba(255,255,255,.08);border:2px solid rgba(255,255,255,.25);display:none;pointer-events:none}
+#knob{position:absolute;left:50%;top:50%;width:56px;height:56px;margin:-28px 0 0 -28px;border-radius:50%;background:rgba(255,255,255,.35)}
+.btn{position:absolute;border-radius:50%;background:rgba(14,18,26,.55);border:2px solid rgba(255,255,255,.35);color:#fff;font:800 12px/1 system-ui;display:flex;align-items:center;justify-content:center;text-align:center;pointer-events:auto;letter-spacing:.3px}
+.btn.on{background:rgba(255,210,61,.55);border-color:var(--y)}
+.btn.hide{display:none}
+#bGas{right:26px;bottom:26px;width:96px;height:96px;font-size:15px;background:rgba(40,130,60,.45)}
+#bBrake{right:136px;bottom:18px;width:78px;height:78px;background:rgba(170,40,40,.45)}
+#bHand{right:136px;bottom:110px;width:62px;height:62px}
+#bAct{right:40px;bottom:136px;width:70px;height:70px;background:rgba(42,111,214,.55)}
+#bHorn{right:214px;bottom:30px;width:54px;height:54px}
+#bPause{top:12px;right:176px;width:44px;height:44px;font-size:18px;border-radius:12px}
+#bMap{top:62px;right:176px;width:44px;height:44px;font-size:11px;border-radius:12px}
+/* menu */
+.screen{position:fixed;inset:0;background:rgba(8,10,14,.92);display:none;align-items:center;justify-content:center;flex-direction:column;gap:12px;pointer-events:auto;z-index:5;padding:16px}
+.screen.show{display:flex}
+.screen h1{margin:0;font:900 52px/1 Georgia,serif;font-style:italic;color:var(--y);text-shadow:0 4px 0 #000}
+.screen h2{margin:0 0 6px;font:800 22px system-ui}
+.mbtn{min-width:240px;padding:14px 20px;border-radius:12px;border:2px solid rgba(255,255,255,.25);background:#1c2430;color:#fff;font:800 16px system-ui;pointer-events:auto}
+.mbtn:active{background:#2a3546}
+.mbtn.primary{background:var(--y);color:#111;border-color:var(--y)}
+.row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+.small{font-size:12px;opacity:.75;max-width:560px;text-align:center}
+#loading{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:radial-gradient(ellipse at 50% 120%,#c0622f 0,#3a2a3a 45%,#11161c 80%);z-index:10}
+#loading h1{margin:0;font:900 64px/1 Georgia,serif;font-style:italic;color:var(--y);text-shadow:0 5px 0 #000}
+#loading p{margin:0;font-weight:600;opacity:.85}
+#bar{width:min(420px,70%);height:10px;background:rgba(255,255,255,.15);border-radius:6px;overflow:hidden}#bar i{display:block;height:100%;width:0;background:var(--y)}
+#fullmap{position:fixed;inset:0;z-index:6;display:none;background:#1e2a22;pointer-events:auto}
+#fullmap.show{display:block}#fullmap canvas{width:100%;height:100%}
+#fmClose{position:absolute;top:14px;right:14px}
+#fmLegend{position:absolute;left:14px;bottom:14px;background:var(--bg);padding:8px 12px;border-radius:10px;font-size:12px;line-height:1.7}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+#settings label{display:flex;align-items:center;gap:10px;justify-content:space-between;min-width:300px;font-weight:700}
+#settings select,#settings input{font:700 15px system-ui;padding:6px;border-radius:8px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="loading"><h1>Ostrava 3D</h1><p id="ltext">Načítám mapu Ostravy…</p><div id="bar"><i></i></div><p class="small">Mapová data © přispěvatelé OpenStreetMap</p></div>
+
+<div class="hud" id="hud">
+  <div id="money">0 Kč</div>
+  <div id="stars"></div>
+  <div id="obj"></div>
+  <div id="timer"></div>
+  <div id="mapwrap"><canvas id="mini"></canvas><div id="north">S</div></div>
+  <div id="street"></div>
+  <div id="speed"></div>
+  <div id="district"></div>
+  <div id="big"><b></b><span></span></div>
+  <div id="toast"></div>
+  <div id="dialog"><b></b><span></span></div>
+  <div id="bubbles"></div>
+</div>
+
+<div id="ctl">
+  <div id="stick"><div id="knob"></div></div>
+  <div class="btn" id="bGas">PLYN</div>
+  <div class="btn" id="bBrake">BRZDA</div>
+  <div class="btn" id="bHand">RUČNÍ</div>
+  <div class="btn" id="bAct">NASTOUPIT</div>
+  <div class="btn" id="bHorn">TÚT</div>
+  <div class="btn" id="bPause">II</div>
+  <div class="btn" id="bMap">MAPA</div>
+</div>
+
+<div class="screen" id="menu">
+  <h1>Ostrava 3D</h1>
+  <p class="small">Celá Ostrava podle skutečné mapy. Kradni auta, plň kšefty, sbírej hornické kahany a ujížděj policajtům.</p>
+  <button class="mbtn primary" id="mPlay">HRÁT</button>
+  <div class="row"><button class="mbtn" id="mMap">Mapa</button><button class="mbtn" id="mSet">Nastavení</button></div>
+  <button class="mbtn" id="mHelp">Jak hrát</button>
+  <p class="small" id="mStats"></p>
+  <p class="small">Mapová data © přispěvatelé OpenStreetMap (ODbL) · openstreetmap.org/copyright</p>
+</div>
+<div class="screen" id="help">
+  <h2>Jak hrát</h2>
+  <p class="small">Levá polovina obrazovky: joystick (chůze / zatáčení). Tažením po pravé straně otáčíš kamerou.<br>
+  Pěšky: PLYN = sprint, BRZDA = skok, NASTOUPIT u auta = nastoupit (i do cizího – řidiče vytáhneš).<br>
+  V autě: PLYN, BRZDA (couvání), RUČNÍ = smyk, VYSTOUPIT.<br>
+  Žlutý sloup = cíl mise, tyrkysový = zadavatel kšeftu, fialový = lakovna (smaže hledanost za 300 Kč).<br>
+  Hvězdy = hledanost. Ujeď policii z dohledu a hvězdy zmizí. Zlaté kahany jsou schované u památek.<br>
+  Na PC: WASD/šipky, Shift sprint, mezerník skok/ruční, F nastoupit, H klakson, M mapa, Esc pauza.</p>
+  <button class="mbtn" data-back>Zpět</button>
+</div>
+<div class="screen" id="settings">
+  <h2>Nastavení</h2>
+  <label>Grafika <select id="sQ"><option value="low">Nízká (slabší mobil)</option><option value="med">Střední</option><option value="high">Vysoká</option></select></label>
+  <label>Zvuk <input type="checkbox" id="sSnd" checked></label>
+  <label>Čas <select id="sTime"><option value="cycle">Střídání dne a noci</option><option value="day">Pořád den</option><option value="dusk">Pořád soumrak</option><option value="night">Pořád noc</option></select></label>
+  <p class="small">Změna kvality grafiky se projeví po restartu hry.</p>
+  <div class="row"><button class="mbtn" data-back>Zpět</button><button class="mbtn" id="sReset">Smazat postup</button></div>
+</div>
+<div id="fullmap"><canvas id="fm"></canvas><button class="mbtn" id="fmClose" style="min-width:0">Zavřít</button>
+  <div id="fmLegend"><span class="dot" style="background:#2a6fd6"></span>Ty &nbsp; <span class="dot" style="background:#ffd23d"></span>Cíl &nbsp; <span class="dot" style="background:#3df0ff"></span>Kšeft &nbsp; <span class="dot" style="background:#d04cff"></span>Lakovna<br>Táhni = posun, dva prsty / kolečko = zoom</div></div>
+<script src="game.js"></script>
+</body>
+</html>
